@@ -30,6 +30,9 @@ const (
 	maxChunkShift = 18 // 256 KiB, the default stream window
 )
 
+// keepChunkIndex is the most chunk slots a drained queue keeps.
+const keepChunkIndex = 4
+
 var chunkPools [maxChunkShift - minChunkShift + 1]sync.Pool
 
 func init() {
@@ -97,7 +100,13 @@ func (q *recvQueue) Read(b []byte) int {
 	}
 	switch {
 	case q.head == len(q.chunks):
-		q.chunks = q.chunks[:0]
+		// Keep a small index for the next frames; drop one a burst grew,
+		// so an idle stream does not hold metadata sized to its burst.
+		if cap(q.chunks) > keepChunkIndex {
+			q.chunks = nil
+		} else {
+			q.chunks = q.chunks[:0]
+		}
 		q.head = 0
 	case q.head > len(q.chunks)/2:
 		// A reader that never quite drains would otherwise grow the slice
