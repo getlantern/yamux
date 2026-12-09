@@ -50,3 +50,22 @@ func TestRecvQueueShortFillKeepsWhatArrived(t *testing.T) {
 		t.Fatalf("got %d %v len %d", m, err, q.Len())
 	}
 }
+
+// TestRecvQueueStaysBoundedWhenNeverDrained: a reader that always leaves
+// data unread must not grow the chunk slice with every frame.
+func TestRecvQueueStaysBoundedWhenNeverDrained(t *testing.T) {
+	var q recvQueue
+	frame := make([]byte, 3000) // too big to share a 4 KiB chunk
+	b := make([]byte, 3000)
+	for i := 0; i < 10000; i++ {
+		if _, err := q.Fill(bytes.NewReader(frame), len(frame)); err != nil {
+			t.Fatal(err)
+		}
+		if q.Len() > len(frame) {
+			q.Read(b) // one frame's worth: one chunk always left unread
+		}
+	}
+	if cap(q.chunks) > 16 {
+		t.Fatalf("chunk slice grew to cap %d with 2 chunks live", cap(q.chunks))
+	}
+}

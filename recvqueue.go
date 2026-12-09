@@ -94,8 +94,18 @@ func (q *recvQueue) Read(b []byte) int {
 			q.head++
 		}
 	}
-	if q.head == len(q.chunks) {
+	switch {
+	case q.head == len(q.chunks):
 		q.chunks = q.chunks[:0]
+		q.head = 0
+	case q.head > len(q.chunks)/2:
+		// A reader that never quite drains would otherwise grow the slice
+		// without bound: move the unread chunks to the front.
+		n := copy(q.chunks, q.chunks[q.head:])
+		for i := n; i < len(q.chunks); i++ {
+			q.chunks[i] = recvChunk{}
+		}
+		q.chunks = q.chunks[:n]
 		q.head = 0
 	}
 	return total
