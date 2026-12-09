@@ -2,7 +2,6 @@ package yamux
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -477,10 +476,7 @@ func (s *Session) send() {
 
 func (s *Session) sendLoop() error {
 	defer close(s.sendDoneCh)
-	var bodyBuf bytes.Buffer
 	for {
-		bodyBuf.Reset()
-
 		select {
 		case ready := <-s.sendCh:
 			// Send a header if ready
@@ -493,30 +489,33 @@ func (s *Session) sendLoop() error {
 				}
 			}
 
+			// Copy the body to avoid holding a mutex lock during the write,
+			// into a pooled buffer: one held for the session's life would
+			// keep its largest frame for as long as the session lasts.
+			var bp *[]byte
 			ready.mu.Lock()
 			if ready.Body != nil {
-				// Copy the body into the buffer to avoid
-				// holding a mutex lock during the write.
-				_, err := bodyBuf.Write(ready.Body)
-				if err != nil {
-					ready.Body = nil
-					ready.mu.Unlock()
-					s.logger.Printf("[ERR] yamux: Failed to copy body into buffer: %v", err)
-					asyncSendErr(ready.Err, err)
-					return err
-				}
+				bp = sendPool.Get().(*[]byte)
+				*bp = append((*bp)[:0], ready.Body...)
 				ready.Body = nil
 			}
 			ready.mu.Unlock()
 
-			if bodyBuf.Len() > 0 {
+			if bp != nil && len(*bp) > 0 {
 				// Send data from a body if given
-				_, err := s.conn.Write(bodyBuf.Bytes())
+				_, err := s.conn.Write(*bp)
 				if err != nil {
+					if cap(*bp) <= maxPooledSend {
+						sendPool.Put(bp)
+					}
 					s.logger.Printf("[ERR] yamux: Failed to write body: %v", err)
 					asyncSendErr(ready.Err, err)
 					return err
 				}
+			}
+
+			if bp != nil && cap(*bp) <= maxPooledSend {
+				sendPool.Put(bp)
 			}
 
 			// No error, successful send
@@ -747,3 +746,9 @@ func (s *Session) establishStream(id uint32) {
 	}
 	s.streamLock.Unlock()
 }
+
+// sendPool holds the buffers sendLoop copies frame bodies into. Bodies
+// larger than maxPooledSend are not kept.
+var sendPool = sync.Pool{New: func() any { b := make([]byte, 0, 32<<10); return &b }}
+
+const maxPooledSend = 256 << 10

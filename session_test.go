@@ -660,7 +660,10 @@ func TestSendData_Large(t *testing.T) {
 			return
 		}
 
-		t.Logf("cap=%d, n=%d\n", stream.recvBuf.Cap(), sz)
+		stream.recvLock.Lock()
+		unread := stream.recvBuf.Len()
+		stream.recvLock.Unlock()
+		t.Logf("unread=%d, n=%d\n", unread, sz)
 		errCh <- nil
 	}()
 
