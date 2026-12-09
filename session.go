@@ -505,6 +505,9 @@ func (s *Session) sendLoop() error {
 				// Send data from a body if given
 				_, err := s.conn.Write(*bp)
 				if err != nil {
+					if cap(*bp) <= maxPooledSend {
+						sendPool.Put(bp)
+					}
 					s.logger.Printf("[ERR] yamux: Failed to write body: %v", err)
 					asyncSendErr(ready.Err, err)
 					return err

@@ -8,10 +8,11 @@ import (
 // recvQueue holds a stream's received, unread data as a queue of chunks from
 // size-class pools. A frame is read into the tail chunk if it fits, else into
 // a new chunk just big enough for it; Read returns each chunk to its pool once
-// drained. Unread data is never moved, a stream holds at most its window plus
-// per-chunk rounding, and a drained stream holds nothing. A bytes.Buffer
-// would at least double what a backed-up stream holds and keep its largest
-// burst for the stream's life.
+// drained. Unread data is never moved and a drained stream holds nothing. A
+// stalled stream holds its window plus per-chunk rounding: under twice the
+// window when frames sit just above a chunk size, close to the window when
+// they fill chunks. A bytes.Buffer always held about twice the window, and
+// kept its largest burst for the stream's life.
 type recvQueue struct {
 	chunks []recvChunk
 	head   int

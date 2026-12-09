@@ -2,7 +2,9 @@ package yamux
 
 import (
 	"bytes"
+	"io"
 	"math/rand"
+	"net"
 	"testing"
 )
 
@@ -67,5 +69,41 @@ func TestRecvQueueStaysBoundedWhenNeverDrained(t *testing.T) {
 	}
 	if cap(q.chunks) > 16 {
 		t.Fatalf("chunk slice grew to cap %d with 2 chunks live", cap(q.chunks))
+	}
+}
+
+// TestFrameCutShortEndsTheSessionCleanly: a conn that ends partway through a
+// data frame delivers the bytes that arrived, and the session ends with
+// io.EOF on its next header read rather than a protocol error.
+func TestFrameCutShortEndsTheSessionCleanly(t *testing.T) {
+	a, b := net.Pipe()
+	cfg := testConf()
+	server, err := Server(a, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+
+	go func() {
+		hdr := header(make([]byte, headerSize))
+		hdr.encode(typeData, flagSYN, 1, 100)
+		b.Write(hdr)
+		b.Write(bytes.Repeat([]byte{7}, 40))
+		b.Close()
+	}()
+
+	stream, err := server.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(stream)
+	if len(got) != 40 {
+		t.Fatalf("read %d bytes, want the 40 that arrived", len(got))
+	}
+	<-server.CloseChan()
+	server.shutdownErrLock.Lock()
+	defer server.shutdownErrLock.Unlock()
+	if server.shutdownErr != io.EOF {
+		t.Fatalf("session ended with %v, want io.EOF", server.shutdownErr)
 	}
 }

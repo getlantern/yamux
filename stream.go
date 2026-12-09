@@ -495,14 +495,21 @@ func (s *Stream) readData(hdr header, flags uint16, conn io.Reader) error {
 	// Fill reads exactly length bytes, so conn needs no LimitedReader (an
 	// allocation per frame).
 	copiedLength, err := s.recvBuf.Fill(conn, int(length))
+
+	// Decrement the receive window by what arrived, even if the frame was
+	// cut short, so it stays consistent with what recvBuf holds.
+	s.recvWindow -= uint32(copiedLength)
+
+	// A conn that ends mid-frame delivers what arrived, and the session ends
+	// on its next header read, as io.Copy through a LimitedReader did.
+	if err == io.EOF || err == io.ErrUnexpectedEOF {
+		err = nil
+	}
 	if err != nil {
 		s.session.logger.Printf("[ERR] yamux: Failed to read stream data: %v", err)
 		s.recvLock.Unlock()
 		return err
 	}
-
-	// Decrement the receive window
-	s.recvWindow -= uint32(copiedLength)
 	s.recvLock.Unlock()
 
 	// Unblock any readers
