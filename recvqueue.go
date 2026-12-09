@@ -1,0 +1,118 @@
+package yamux
+
+import (
+	"io"
+	"sync"
+)
+
+// recvQueue holds a stream's received, unread data as a queue of chunks from
+// size-class pools. A frame is read into the tail chunk if it fits, else into
+// a new chunk just big enough for it; Read returns each chunk to its pool once
+// drained. Unread data is never moved, a stream holds at most its window plus
+// per-chunk rounding, and a drained stream holds nothing. A bytes.Buffer
+// would at least double what a backed-up stream holds and keep its largest
+// burst for the stream's life.
+type recvQueue struct {
+	chunks []recvChunk
+	head   int
+	n      int
+}
+
+type recvChunk struct {
+	p    *[]byte // from chunkPools[class]; nil if too big to pool
+	buf  []byte
+	r, w int
+}
+
+const (
+	minChunkShift = 11 // 2 KiB
+	maxChunkShift = 18 // 256 KiB, the default stream window
+)
+
+var chunkPools [maxChunkShift - minChunkShift + 1]sync.Pool
+
+func init() {
+	for i := range chunkPools {
+		size := 1 << (minChunkShift + i)
+		chunkPools[i].New = func() any { b := make([]byte, size); return &b }
+	}
+}
+
+// chunkClass is the index of the smallest pooled size that holds n, or -1.
+func chunkClass(n int) int {
+	for i := range chunkPools {
+		if n <= 1<<(minChunkShift+i) {
+			return i
+		}
+	}
+	return -1
+}
+
+func (q *recvQueue) Len() int { return q.n }
+
+// Fill reads exactly n bytes from r into the queue. On error the bytes read
+// so far are kept.
+func (q *recvQueue) Fill(r io.Reader, n int) (int, error) {
+	if len(q.chunks) > q.head {
+		if t := &q.chunks[len(q.chunks)-1]; len(t.buf)-t.w >= n {
+			m, err := io.ReadFull(r, t.buf[t.w:t.w+n])
+			t.w += m
+			q.n += m
+			return m, err
+		}
+	}
+	c := recvChunk{}
+	if i := chunkClass(n); i >= 0 {
+		c.p = chunkPools[i].Get().(*[]byte)
+		c.buf = *c.p
+	} else {
+		c.buf = make([]byte, n)
+	}
+	m, err := io.ReadFull(r, c.buf[:n])
+	if m == 0 {
+		c.release()
+		return 0, err
+	}
+	c.w = m
+	q.n += m
+	q.chunks = append(q.chunks, c)
+	return m, err
+}
+
+// Read copies unread data into b, releasing chunks it drains.
+func (q *recvQueue) Read(b []byte) int {
+	total := 0
+	for total < len(b) && q.head < len(q.chunks) {
+		c := &q.chunks[q.head]
+		m := copy(b[total:], c.buf[c.r:c.w])
+		c.r += m
+		total += m
+		q.n -= m
+		if c.r == c.w {
+			c.release()
+			q.chunks[q.head] = recvChunk{}
+			q.head++
+		}
+	}
+	if q.head == len(q.chunks) {
+		q.chunks = q.chunks[:0]
+		q.head = 0
+	}
+	return total
+}
+
+// Release drops everything, returning chunks to their pools.
+func (q *recvQueue) Release() {
+	for i := q.head; i < len(q.chunks); i++ {
+		q.chunks[i].release()
+	}
+	q.chunks, q.head, q.n = nil, 0, 0
+}
+
+func (c *recvChunk) release() {
+	if c.p != nil {
+		chunkPools[chunkClass(len(c.buf))].Put(c.p)
+		c.p = nil
+	}
+	c.buf = nil
+}
